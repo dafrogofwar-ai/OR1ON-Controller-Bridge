@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>[OR1ON] Quest Controller Bridge</title>
+<style>
+body{margin:0;background:#101522;color:#eef3ff;font:16px Arial,sans-serif;padding:22px}
+main{max-width:760px;margin:auto}h1{color:#78e6ad}
+.card{background:#1b2638;border:1px solid #34445d;border-radius:14px;padding:16px;margin:14px 0}
+input,button{font:inherit;padding:12px;border-radius:8px;border:0}
+input{width:min(95%,420px);background:#fff;color:#111}
+button{background:#397be8;color:white;font-weight:bold;cursor:pointer;margin:6px 4px 6px 0}
+#status{font-weight:bold;color:#ffd36b}
+#peerId{font-family:monospace;word-break:break-all;color:#9fd5ff}
+canvas{display:block;width:100%;height:220px;border-radius:12px;background:#080d16}
+.small{color:#b6c4d8;font-size:14px;line-height:1.5}
+</style>
+</head>
+<body>
+<main>
+<h1>[OR1ON] Quest Controller Bridge</h1>
+<p class="small">Read-only controller telemetry test. This page does not press buttons or control Animal Company.</p>
+<section class="card">
+<h2>1. Connect to your PC</h2>
+<p>On the PC receiver page, copy its Peer ID and enter it here.</p>
+<input id="remoteId" placeholder="Paste PC receiver Peer ID">
+<button id="connectBtn">Connect to PC</button>
+<div id="status">Waiting for connection setup…</div>
+<p class="small">This page's Peer ID: <span id="peerId">Starting…</span></p>
+</section>
+<section class="card">
+<h2>2. Start controller reading</h2>
+<p class="small">Tap Enter VR below. Once in VR, move each joystick and squeeze the triggers. Return to this browser tab after the test to end the session.</p>
+<div id="vrButton"></div>
+<div id="xrStatus" class="small">VR session not started.</div>
+</section>
+<section class="card">
+<h2>Local input preview</h2>
+<div id="inputs" class="small">No controller data yet.</div>
+</section>
+<section class="card">
+<h2>VR view</h2>
+<canvas id="view"></canvas>
+<p class="small">A simple visual scene keeps the WebXR session active. No gameplay action is sent.</p>
+</section>
+</main>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.164.1/build/three.module.js';
+import { XRButton } from 'https://cdn.jsdelivr.net/npm/three@0.164.1/examples/jsm/webxr/XRButton.js';
+
+const statusEl=document.getElementById('status');
+const peerIdEl=document.getElementById('peerId');
+const xrStatus=document.getElementById('xrStatus');
+const inputsEl=document.getElementById('inputs');
+let peer=null, dataConn=null, latestInputs=[], lastSend=0;
+
+function setStatus(t){statusEl.textContent=t;}
+if(!window.Peer){setStatus('PeerJS did not load. Check your internet connection.');}
+else{
+  peer=new Peer();
+  peer.on('open',id=>{peerIdEl.textContent=id;setStatus('Ready. Enter the PC receiver ID.');});
+  peer.on('error',e=>setStatus('Peer connection error: '+e.type));
+  peer.on('connection',c=>{dataConn=c;wireConnection(c);});
+}
+function wireConnection(c){
+  dataConn=c;
+  c.on('open',()=>setStatus('Connected to PC receiver. Controller readings can now be sent.'));
+  c.on('close',()=>setStatus('PC connection closed.'));
+  c.on('error',e=>setStatus('Data connection error: '+e.message));
+}
+document.getElementById('connectBtn').addEventListener('click',()=>{
+  const id=document.getElementById('remoteId').value.trim();
+  if(!id||!peer){setStatus('Enter the PC receiver Peer ID first.');return;}
+  if(dataConn)dataConn.close();
+  wireConnection(peer.connect(id,{reliable:true}));
+});
+
+// Minimal Three.js scene for the immersive session.
+const canvas=document.getElementById('view');
+const renderer=new THREE.WebGLRenderer({canvas,antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.setSize(canvas.clientWidth,220,false);
+renderer.xr.enabled=true;
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0x101b2d);
+scene.add(new THREE.HemisphereLight(0xffffff,0x35405a,2));
+const grid=new THREE.GridHelper(12,24,0x69a8ff,0x42516b);
+grid.position.y=-1.2;scene.add(grid);
+const cube=new THREE.Mesh(new THREE.BoxGeometry(.22,.22,.22),new THREE.MeshStandardMaterial({color:0x58d99b}));
+cube.position.set(0,1.35,-2);scene.add(cube);
+const camera=new THREE.PerspectiveCamera(65,canvas.clientWidth/220,.1,50);
+camera.position.set(0,1.6,3);
+const vrButton=XRButton.createButton(renderer,{optionalFeatures:['local-floor','bounded-floor']});
+document.getElementById('vrButton').appendChild(vrButton);
+
+function readInputs(){
+  const session=renderer.xr.getSession();
+  if(!session)return;
+  const packet=[];
+  for(const source of session.inputSources){
+    if(!source.gamepad)continue;
+    const gp=source.gamepad;
+    packet.push({
+      hand:source.handedness||'unknown',
+      axes:Array.from(gp.axes||[]).map(v=>Number(v.toFixed(3))),
+      buttons:Array.from(gp.buttons||[]).map((b,i)=>({
+        index:i,pressed:!!b.pressed,touched:!!b.touched,
+        value:Number((b.value||0).toFixed(3))
+      }))
+    });
+  }
+  latestInputs=packet;
+  inputsEl.textContent=packet.length?JSON.stringify(packet,null,2):'VR active; no gamepad input sources reported yet.';
+  const now=performance.now();
+  if(dataConn&&dataConn.open&&now-lastSend>50){
+    dataConn.send({type:'controller-state',timestamp:Date.now(),controllers:packet});
+    lastSend=now;
+  }
+}
+renderer.setAnimationLoop(()=>{
+  cube.rotation.y+=0.006;
+  if(renderer.xr.isPresenting)readInputs();
+  renderer.render(scene,camera);
+});
+renderer.xr.addEventListener('sessionstart',()=>{xrStatus.textContent='VR session active. Move controllers to send readings.';});
+renderer.xr.addEventListener('sessionend',()=>{xrStatus.textContent='VR session ended.';});
+</script>
+</body>
+</html>
