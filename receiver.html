@@ -35,6 +35,15 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;color:#d5e3f5}
 <p id="updated" class="small">No readings received yet.</p>
 </section>
 <section class="card">
+<h2>Connect OR1ON AI</h2>
+<p class="small">Optional: forward controller telemetry to your private OR1ON Apps Script endpoint. Your token stays in this browser tab and is never written into this GitHub file.</p>
+<label for="accessToken">OR1ON access token</label><br>
+<input id="accessToken" type="password" autocomplete="off" placeholder="Paste your private OR1ON access token" style="width:min(95%,520px);padding:12px;border-radius:8px;border:0;margin:8px 0;background:#fff;color:#111">
+<br><button id="aiStartBtn">Start OR1ON AI Feed</button>
+<button id="aiStopBtn" style="background:#596579">Stop AI Feed</button>
+<p id="aiStatus" class="small">AI feed is off. Controller readings stay on this PC.</p>
+</section>
+<section class="card">
 <h2>Raw telemetry</h2><pre id="raw">No data yet.</pre></section>
 </main>
 <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
@@ -42,6 +51,16 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;color:#d5e3f5}
 const statusEl=document.getElementById('status');
 const peerIdEl=document.getElementById('peerId');
 let peer=null,connection=null;
+const OR1ON_ENDPOINT="https://script.google.com/macros/s/AKfycbyc12Ns1H86ljGmKfBxVkJlYK5GG3TZ4jH4A3aZnkaOq_ehNPuY1NKuXP8gFJL9iXatxA/exec";
+let aiFeedEnabled=false, aiAccessToken="", lastForwardAt=0;
+function forwardToOR1ON(data){
+ if(!aiFeedEnabled || !aiAccessToken || Date.now()-lastForwardAt<1000)return;
+ lastForwardAt=Date.now();
+ const payload={type:"controller-state",token:aiAccessToken,timestamp:data.timestamp||Date.now(),controllers:data.controllers||[]};
+ fetch(OR1ON_ENDPOINT,{method:"POST",mode:"no-cors",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify(payload)})
+  .then(()=>show("aiStatus","AI feed is sending controller snapshots (about once per second). Apps Script response is not readable from this browser."))
+  .catch(()=>show("aiStatus","Could not send telemetry. Check your connection."));
+}
 function show(id,value){document.getElementById(id).textContent=value;}
 if(!window.Peer){statusEl.textContent='PeerJS failed to load. Check internet connection.';}
 else{
@@ -60,6 +79,7 @@ else{
      show('left',left?JSON.stringify(left,null,2):'Not reported');
      show('right',right?JSON.stringify(right,null,2):'Not reported');
      show('raw',JSON.stringify(data,null,2));
+     forwardToOR1ON(data);
      show('updated','Last update: '+new Date(data.timestamp||Date.now()).toLocaleTimeString());
    });
    conn.on('close',()=>statusEl.textContent='Quest disconnected.');
@@ -67,6 +87,17 @@ else{
  });
  peer.on('error',e=>statusEl.textContent='Peer error: '+e.type);
 }
+document.getElementById('aiStartBtn').addEventListener('click',()=>{
+ const token=document.getElementById('accessToken').value.trim();
+ if(!token){show('aiStatus','Paste your private OR1ON access token first.');return;}
+ aiAccessToken=token;aiFeedEnabled=true;
+ show('aiStatus','AI feed enabled. Waiting for controller packets…');
+});
+document.getElementById('aiStopBtn').addEventListener('click',()=>{
+ aiFeedEnabled=false;aiAccessToken="";
+ document.getElementById('accessToken').value="";
+ show('aiStatus','AI feed stopped. Token cleared from this page.');
+});
 document.getElementById('copyBtn').addEventListener('click',async()=>{
  try{await navigator.clipboard.writeText(peerIdEl.textContent);statusEl.textContent='Peer ID copied. Open the Quest page.';}
  catch(e){statusEl.textContent='Select and copy the Peer ID manually.';}
