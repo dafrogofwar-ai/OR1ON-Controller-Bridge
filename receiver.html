@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>[OR1ON] Controller Receiver</title>
+<style>
+body{margin:0;background:#101522;color:#eef3ff;font:16px Arial,sans-serif;padding:22px}
+main{max-width:900px;margin:auto}h1{color:#78e6ad}
+.card{background:#1b2638;border:1px solid #34445d;border-radius:14px;padding:16px;margin:14px 0}
+button{font:inherit;padding:12px;border-radius:8px;border:0;background:#397be8;color:white;font-weight:bold;cursor:pointer}
+#peerId{font-family:monospace;font-size:20px;word-break:break-all;color:#9fd5ff}
+#status{font-weight:bold;color:#ffd36b}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}
+.controller{background:#111b2a;border-radius:10px;padding:14px;min-height:160px}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;color:#d5e3f5}
+.small{color:#b6c4d8;font-size:14px;line-height:1.5}
+</style>
+</head>
+<body><main>
+<h1>[OR1ON] Controller Receiver</h1>
+<p class="small">Keep this page open on your Windows PC. It receives read-only controller telemetry from your Quest browser.</p>
+<section class="card">
+<h2>Connection</h2><div id="status">Starting receiver…</div>
+<p>Your PC Peer ID:</p><div id="peerId">Starting…</div>
+<button id="copyBtn">Copy Peer ID</button>
+<p class="small">Enter this ID into the Quest controller page. Only share it with your own Quest during this test.</p>
+</section>
+<section class="card">
+<h2>Live controller readings</h2>
+<div class="grid">
+<div class="controller"><h3>Left controller</h3><pre id="left">Waiting…</pre></div>
+<div class="controller"><h3>Right controller</h3><pre id="right">Waiting…</pre></div>
+</div>
+<p id="updated" class="small">No readings received yet.</p>
+</section>
+<section class="card">
+<h2>Raw telemetry</h2><pre id="raw">No data yet.</pre></section>
+</main>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const statusEl=document.getElementById('status');
+const peerIdEl=document.getElementById('peerId');
+let peer=null,connection=null;
+function show(id,value){document.getElementById(id).textContent=value;}
+if(!window.Peer){statusEl.textContent='PeerJS failed to load. Check internet connection.';}
+else{
+ peer=new Peer();
+ peer.on('open',id=>{peerIdEl.textContent=id;statusEl.textContent='Receiver ready. Waiting for Quest…';});
+ peer.on('connection',conn=>{
+   if(connection)connection.close();
+   connection=conn;
+   statusEl.textContent='Quest is connecting…';
+   conn.on('open',()=>statusEl.textContent='Connected to Quest controller page.');
+   conn.on('data',data=>{
+     if(!data||data.type!=='controller-state')return;
+     const list=data.controllers||[];
+     const left=list.find(x=>x.hand==='left');
+     const right=list.find(x=>x.hand==='right');
+     show('left',left?JSON.stringify(left,null,2):'Not reported');
+     show('right',right?JSON.stringify(right,null,2):'Not reported');
+     show('raw',JSON.stringify(data,null,2));
+     show('updated','Last update: '+new Date(data.timestamp||Date.now()).toLocaleTimeString());
+   });
+   conn.on('close',()=>statusEl.textContent='Quest disconnected.');
+   conn.on('error',e=>statusEl.textContent='Connection error: '+e.message);
+ });
+ peer.on('error',e=>statusEl.textContent='Peer error: '+e.type);
+}
+document.getElementById('copyBtn').addEventListener('click',async()=>{
+ try{await navigator.clipboard.writeText(peerIdEl.textContent);statusEl.textContent='Peer ID copied. Open the Quest page.';}
+ catch(e){statusEl.textContent='Select and copy the Peer ID manually.';}
+});
+</script>
+</body></html>
