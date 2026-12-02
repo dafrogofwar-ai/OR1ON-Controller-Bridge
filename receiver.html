@@ -167,12 +167,12 @@ function receiveOR1ONDecision(data){
    show('decisionStatus','Decision displayed. No safe bridge mapping exists for: '+d.decision);
    return;
  }
- lastDecisionSignature=signature;
  const room=document.getElementById('roomCode').value.replace(/\\s+/g,'').toUpperCase();
  if(room!=='3CHO'||!connection||!connection.open){
    show('decisionStatus','Fresh AI decision received: '+command+'. Not sent yet — confirm PC room 3CHO and connect Quest.');
    return;
  }
+ lastDecisionSignature=signature;
  sendOR1ONCommand(command,'OR1ON AI decision engine');
  show('decisionStatus','Fresh AI decision forwarded as '+command+' advisory. No game input was executed.');
 }
