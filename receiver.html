@@ -27,6 +27,21 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;color:#d5e3f5}
 <p class="small">Enter this ID into the Quest controller page. Only share it with your own Quest during this test.</p>
 </section>
 <section class="card">
+<h2>OR1ON Command Channel — Room 3CHO only</h2>
+<p class="small">This sends advisory commands to the Quest bridge for display and acknowledgement. It does not control Animal Company inputs.</p>
+<label for="roomCode">Confirm current room code</label><br>
+<input id="roomCode" autocomplete="off" placeholder="Enter 3CHO" style="width:min(95%,220px);padding:12px;border-radius:8px;border:0;margin:8px 0">
+<div class="grid">
+<button data-command="OBSERVE">OBSERVE</button>
+<button data-command="FIGHT">FIGHT recommendation</button>
+<button data-command="AVOID">AVOID</button>
+<button data-command="RETREAT">RETREAT</button>
+<button data-command="MONITOR">MONITOR</button>
+<button id="stopCommand" style="background:#b83232">EMERGENCY STOP</button>
+</div>
+<p id="commandStatus" class="small">Commands locked. Enter 3CHO and connect the Quest bridge.</p>
+</section>
+<section class="card">
 <h2>Live controller readings</h2>
 <div class="grid">
 <div class="controller"><h3>Left controller</h3><pre id="left">Waiting…</pre></div>
@@ -72,7 +87,12 @@ else{
    statusEl.textContent='Quest is connecting…';
    conn.on('open',()=>statusEl.textContent='Connected to Quest controller page.');
    conn.on('data',data=>{
-     if(!data||data.type!=='controller-state')return;
+     if(!data)return;
+     if(data.type==='orion-command-ack'){
+       show('commandStatus','Quest bridge acknowledged: '+data.command+' — '+(data.message||'received'));
+       return;
+     }
+     if(data.type!=='controller-state')return;
      const list=data.controllers||[];
      const left=list.find(x=>x.hand==='left');
      const right=list.find(x=>x.hand==='right');
@@ -87,6 +107,24 @@ else{
  });
  peer.on('error',e=>statusEl.textContent='Peer error: '+e.type);
 }
+function sendOR1ONCommand(command){
+ const room=document.getElementById('roomCode').value.replace(/\\s+/g,'').toUpperCase();
+ if(room!=='3CHO'){
+   show('commandStatus','LOCKED: enter the exact room code 3CHO first.');
+   return;
+ }
+ if(!connection||!connection.open){
+   show('commandStatus','Quest bridge is not connected.');
+   return;
+ }
+ const packet={type:'orion-command',command,roomCode:'3CHO',timestamp:Date.now(),source:'PC Command Center'};
+ connection.send(packet);
+ show('commandStatus','Sent '+command+' to Quest bridge. Waiting for acknowledgement…');
+}
+document.querySelectorAll('[data-command]').forEach(button=>{
+ button.addEventListener('click',()=>sendOR1ONCommand(button.dataset.command));
+});
+document.getElementById('stopCommand').addEventListener('click',()=>sendOR1ONCommand('STOP'));
 document.getElementById('aiStartBtn').addEventListener('click',()=>{
  const token=document.getElementById('accessToken').value.trim();
  if(!token){show('aiStatus','Paste your private OR1ON access token first.');return;}
