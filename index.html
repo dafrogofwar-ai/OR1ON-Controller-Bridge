@@ -97,6 +97,7 @@ document.getElementById('vrButton').appendChild(vrButton);
 
 const previousControllerPositions=new Map();
 const lastPushCandidateAt=new Map();
+const previousButtonStates=new Map();
 const SWING_MIN_SPEED=0.9;
 const DOWNWARD_SPEED_MIN=0.55;
 const LOW_HAND_HEIGHT=1.25;
@@ -139,6 +140,7 @@ function readInputs(frame){
   if(!session)return;
 
   const packet=[];
+  const interactionEvents=[];
   const now=performance.now();
   const swingCandidates=[];
 
@@ -177,6 +179,27 @@ function readInputs(frame){
         }
         previousControllerPositions.set(hand,{position,time:now});
       }
+    }
+
+    // Report button press edges once, rather than flooding the receiver
+    // every frame while a button remains held.
+    const namedButtons=(gp.buttons||[]);
+    for(let i=0;i<namedButtons.length;i++){
+      const button=namedButtons[i];
+      const key=hand+":"+i;
+      const wasPressed=previousButtonStates.get(key)||false;
+      const isPressed=!!button.pressed;
+      if(isPressed&&!wasPressed){
+        interactionEvents.push({
+          hand,
+          buttonIndex:i,
+          controlName:i===0?"trigger":i===1?"grip":"button-"+i,
+          action:"pressed",
+          value:Number((button.value||0).toFixed(3)),
+          timestamp:Date.now()
+        });
+      }
+      previousButtonStates.set(key,isPressed);
     }
 
     const swing=estimateHandPush(hand,gripPose,velocity,speed,now);
@@ -219,6 +242,7 @@ function readInputs(frame){
   latestInputs=packet;
   inputsEl.textContent=packet.length?JSON.stringify({
     movementEstimate,
+    interactionEvents,
     controllers:packet
   },null,2):'VR active; no gamepad input sources reported yet.';
   if(dataConn&&dataConn.open&&now-lastSend>50){
@@ -227,6 +251,7 @@ function readInputs(frame){
       timestamp:Date.now(),
       poseReferenceSpace:'active WebXR reference space (typically local-floor)',
       movementEstimate,
+      interactionEvents,
       controllers:packet
     });
     lastSend=now;
