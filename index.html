@@ -95,37 +95,85 @@ camera.position.set(0,1.6,3);
 const vrButton=XRButton.createButton(renderer,{optionalFeatures:['local-floor','bounded-floor']});
 document.getElementById('vrButton').appendChild(vrButton);
 
-function readInputs(){
+const previousControllerPositions=new Map();
+
+function readInputs(frame){
   const session=renderer.xr.getSession();
+  const referenceSpace=renderer.xr.getReferenceSpace();
   if(!session)return;
+
   const packet=[];
+  const now=performance.now();
+
   for(const source of session.inputSources){
     if(!source.gamepad)continue;
     const gp=source.gamepad;
+    const hand=source.handedness||'unknown';
+    let gripPose=null;
+    let velocity=null;
+    let speed=null;
+
+    // gripSpace tracks the physical controller grip pose in the active
+    // WebXR reference space. It is available only during the immersive session.
+    if(frame&&referenceSpace&&source.gripSpace){
+      const pose=frame.getPose(source.gripSpace,referenceSpace);
+      if(pose){
+        const p=pose.transform.position;
+        const q=pose.transform.orientation;
+        const position={x:p.x,y:p.y,z:p.z};
+        gripPose={
+          position,
+          orientation:{x:q.x,y:q.y,z:q.z,w:q.w}
+        };
+
+        const previous=previousControllerPositions.get(hand);
+        if(previous){
+          const dt=(now-previous.time)/1000;
+          if(dt>0&&dt<0.5){
+            velocity={
+              x:Number(((p.x-previous.position.x)/dt).toFixed(3)),
+              y:Number(((p.y-previous.position.y)/dt).toFixed(3)),
+              z:Number(((p.z-previous.position.z)/dt).toFixed(3))
+            };
+            speed=Number(Math.hypot(velocity.x,velocity.y,velocity.z).toFixed(3));
+          }
+        }
+        previousControllerPositions.set(hand,{position,time:now});
+      }
+    }
+
     packet.push({
-      hand:source.handedness||'unknown',
+      hand,
       axes:Array.from(gp.axes||[]).map(v=>Number(v.toFixed(3))),
       buttons:Array.from(gp.buttons||[]).map((b,i)=>({
         index:i,pressed:!!b.pressed,touched:!!b.touched,
         value:Number((b.value||0).toFixed(3))
-      }))
+      })),
+      gripPose,
+      velocity,
+      speed
     });
   }
+
   latestInputs=packet;
   inputsEl.textContent=packet.length?JSON.stringify(packet,null,2):'VR active; no gamepad input sources reported yet.';
-  const now=performance.now();
   if(dataConn&&dataConn.open&&now-lastSend>50){
-    dataConn.send({type:'controller-state',timestamp:Date.now(),controllers:packet});
+    dataConn.send({
+      type:'controller-state',
+      timestamp:Date.now(),
+      poseReferenceSpace:'active WebXR reference space (typically local-floor)',
+      controllers:packet
+    });
     lastSend=now;
   }
 }
-renderer.setAnimationLoop(()=>{
+renderer.setAnimationLoop((time,frame)=>{
   cube.rotation.y+=0.006;
-  if(renderer.xr.isPresenting)readInputs();
+  if(renderer.xr.isPresenting)readInputs(frame);
   renderer.render(scene,camera);
 });
 renderer.xr.addEventListener('sessionstart',()=>{xrStatus.textContent='VR session active. Move controllers to send readings.';});
-renderer.xr.addEventListener('sessionend',()=>{xrStatus.textContent='VR session ended.';});
+renderer.xr.addEventListener('sessionend',()=>{previousControllerPositions.clear();xrStatus.textContent='VR session ended.';});
 </script>
 </body>
 </html>
