@@ -30,7 +30,15 @@ canvas{display:block;width:100%;height:220px;border-radius:12px;background:#080d
 <p class="small">This page's Peer ID: <span id="peerId">Starting…</span></p>
 </section>
 <section class="card">
-<h2>2. Start controller reading</h2>
+<h2>2. OR1ON command receiver — room 3CHO</h2>
+<p class="small">Enter 3CHO to unlock receipt of advisory commands from your PC. Commands are displayed here and acknowledged; this page does not send gameplay inputs.</p>
+<input id="questRoomCode" autocomplete="off" placeholder="Enter 3CHO">
+<button id="confirmRoomBtn">Confirm room</button>
+<div id="commandStatus" class="small">Command receiver locked.</div>
+<div id="lastCommand" class="small">No command received.</div>
+</section>
+<section class="card">
+<h2>3. Start controller reading</h2>
 <p class="small">Tap Enter VR below. Once in VR, move each joystick and squeeze the triggers. Return to this browser tab after the test to end the session.</p>
 <div id="vrButton"></div>
 <div id="xrStatus" class="small">VR session not started.</div>
@@ -55,6 +63,8 @@ const peerIdEl=document.getElementById('peerId');
 const xrStatus=document.getElementById('xrStatus');
 const inputsEl=document.getElementById('inputs');
 let peer=null, dataConn=null, latestInputs=[], lastSend=0;
+let questRoomConfirmed=false;
+const allowedCommands=new Set(['OBSERVE','FIGHT','AVOID','RETREAT','MONITOR','STOP']);
 
 function setStatus(t){statusEl.textContent=t;}
 if(!window.Peer){setStatus('PeerJS did not load. Check your internet connection.');}
@@ -69,7 +79,27 @@ function wireConnection(c){
   c.on('open',()=>setStatus('Connected to PC receiver. Controller readings can now be sent.'));
   c.on('close',()=>setStatus('PC connection closed.'));
   c.on('error',e=>setStatus('Data connection error: '+e.message));
+  c.on('data',data=>{
+    if(!data||data.type!=='orion-command')return;
+    const command=String(data.command||'').toUpperCase();
+    const room=String(data.roomCode||'').replace(/\\s+/g,'').toUpperCase();
+    if(!allowedCommands.has(command)||room!=='3CHO'||!questRoomConfirmed){
+      document.getElementById('commandStatus').textContent='Rejected command: room not confirmed or command invalid.';
+      c.send({type:'orion-command-ack',command:command||'UNKNOWN',message:'rejected — room confirmation required'});
+      return;
+    }
+    document.getElementById('lastCommand').textContent='Latest advisory: '+command+' | '+new Date(data.timestamp||Date.now()).toLocaleTimeString();
+    document.getElementById('commandStatus').textContent='Command received. Advisory only; no game input was executed.';
+    c.send({type:'orion-command-ack',command,message:'received by Quest bridge; display-only'});
+  });
 }
+document.getElementById('confirmRoomBtn').addEventListener('click',()=>{
+  const room=document.getElementById('questRoomCode').value.replace(/\\s+/g,'').toUpperCase();
+  questRoomConfirmed=room==='3CHO';
+  document.getElementById('commandStatus').textContent=questRoomConfirmed
+    ?'Room 3CHO confirmed on Quest bridge. Waiting for PC commands.'
+    :'LOCKED: enter the exact room code 3CHO.';
+});
 document.getElementById('connectBtn').addEventListener('click',()=>{
   const id=document.getElementById('remoteId').value.trim();
   if(!id||!peer){setStatus('Enter the PC receiver Peer ID first.');return;}
