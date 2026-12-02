@@ -42,6 +42,16 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;color:#d5e3f5}
 <p id="commandStatus" class="small">Commands locked. Enter 3CHO and connect the Quest bridge.</p>
 </section>
 <section class="card">
+<h2>Live OR1ON AI Integration</h2>
+<p class="small">Polls your private Apps Script decision endpoint. Fresh AI recommendations can be forwarded to the Quest bridge as display-only advisories. The PC room code must be 3CHO, and Quest must confirm 3CHO.</p>
+<label for="decisionToken">Read-only OR1ON bridge token</label><br>
+<input id="decisionToken" type="password" autocomplete="off" placeholder="Paste the separate read-only bridge token" style="width:min(95%,520px);padding:12px;border-radius:8px;border:0;margin:8px 0;background:#fff;color:#111">
+<br><button id="decisionStartBtn">Start AI Decision Link</button>
+<button id="decisionStopBtn" style="background:#596579">Stop AI Decision Link</button>
+<p id="decisionStatus" class="small">AI decision link is off.</p>
+<div class="controller"><strong>Latest AI recommendation</strong><pre id="latestDecision">Waiting for AI decision feed…</pre></div>
+</section>
+<section class="card">
 <h2>Live controller readings</h2>
 <div class="grid">
 <div class="controller"><h3>Left controller</h3><pre id="left">Waiting…</pre></div>
@@ -67,7 +77,7 @@ const statusEl=document.getElementById('status');
 const peerIdEl=document.getElementById('peerId');
 let peer=null,connection=null;
 const OR1ON_ENDPOINT="https://script.google.com/macros/s/AKfycbyc12Ns1H86ljGmKfBxVkJlYK5GG3TZ4jH4A3aZnkaOq_ehNPuY1NKuXP8gFJL9iXatxA/exec";
-let aiFeedEnabled=false, aiAccessToken="", lastForwardAt=0;
+let aiFeedEnabled=false, aiAccessToken="", lastForwardAt=0;\nlet decisionPollTimer=null, decisionReadToken="", lastDecisionSignature="";
 function forwardToOR1ON(data){
  if(!aiFeedEnabled || !aiAccessToken || Date.now()-lastForwardAt<1000)return;
  lastForwardAt=Date.now();
@@ -107,7 +117,7 @@ else{
  });
  peer.on('error',e=>statusEl.textContent='Peer error: '+e.type);
 }
-function sendOR1ONCommand(command){
+function sendOR1ONCommand(command,source){
  const room=document.getElementById('roomCode').value.replace(/\\s+/g,'').toUpperCase();
  if(room!=='3CHO'){
    show('commandStatus','LOCKED: enter the exact room code 3CHO first.');
@@ -117,7 +127,7 @@ function sendOR1ONCommand(command){
    show('commandStatus','Quest bridge is not connected.');
    return;
  }
- const packet={type:'orion-command',command,roomCode:'3CHO',timestamp:Date.now(),source:'PC Command Center'};
+ const packet={type:'orion-command',command,roomCode:'3CHO',timestamp:Date.now(),source:source||'PC Command Center'};
  connection.send(packet);
  show('commandStatus','Sent '+command+' to Quest bridge. Waiting for acknowledgement…');
 }
@@ -135,6 +145,68 @@ document.getElementById('aiStopBtn').addEventListener('click',()=>{
  aiFeedEnabled=false;aiAccessToken="";
  document.getElementById('accessToken').value="";
  show('aiStatus','AI feed stopped. Token cleared from this page.');
+});
+function receiveOR1ONDecision(data){
+ if(!data||!data.available||!data.decision){
+   show('decisionStatus',data&&data.message?data.message:'No saved AI decision yet.');
+   return;
+ }
+ const d=data.decision;
+ show('latestDecision',JSON.stringify(d,null,2));
+ const generated=Date.parse(d.generatedAt||'');
+ const ageMs=Date.now()-generated;
+ if(!Number.isFinite(generated)||ageMs<0||ageMs>90000){
+   show('decisionStatus','Decision displayed, but it is older than 90 seconds or has no valid timestamp. Not forwarded.');
+   return;
+ }
+ const signature=String(d.generatedAt)+'|'+String(d.decision);
+ if(signature===lastDecisionSignature)return;
+ const map={INVESTIGATE:'OBSERVE',AVOID:'AVOID',REVISIT:'OBSERVE',OBSERVE:'OBSERVE',WAIT:'MONITOR'};
+ const command=map[String(d.decision||'').toUpperCase()];
+ if(!command){
+   show('decisionStatus','Decision displayed. No safe bridge mapping exists for: '+d.decision);
+   return;
+ }
+ lastDecisionSignature=signature;
+ const room=document.getElementById('roomCode').value.replace(/\\s+/g,'').toUpperCase();
+ if(room!=='3CHO'||!connection||!connection.open){
+   show('decisionStatus','Fresh AI decision received: '+command+'. Not sent yet — confirm PC room 3CHO and connect Quest.');
+   return;
+ }
+ sendOR1ONCommand(command,'OR1ON AI decision engine');
+ show('decisionStatus','Fresh AI decision forwarded as '+command+' advisory. No game input was executed.');
+}
+function pollOR1ONDecision(){
+ if(!decisionReadToken)return;
+ const callbackName='orionDecisionCallback';
+ window[callbackName]=function(data){
+   receiveOR1ONDecision(data);
+   try{delete window[callbackName];}catch(e){window[callbackName]=undefined;}
+ };
+ const script=document.createElement('script');
+ const url=new URL(OR1ON_ENDPOINT);
+ url.searchParams.set('api','latestDecision');
+ url.searchParams.set('key',decisionReadToken);
+ url.searchParams.set('callback',callbackName);
+ script.src=url.toString();
+ script.onerror=()=>show('decisionStatus','Could not reach Apps Script decision endpoint. Check deployment and read-only token.');
+ document.body.appendChild(script);
+ setTimeout(()=>script.remove(),10000);
+}
+document.getElementById('decisionStartBtn').addEventListener('click',()=>{
+ const token=document.getElementById('decisionToken').value.trim();
+ if(!token){show('decisionStatus','Enter the separate read-only bridge token first.');return;}
+ decisionReadToken=token;
+ if(decisionPollTimer)clearInterval(decisionPollTimer);
+ pollOR1ONDecision();
+ decisionPollTimer=setInterval(pollOR1ONDecision,5000);
+ show('decisionStatus','AI decision link running. Checking for fresh decisions every 5 seconds.');
+});
+document.getElementById('decisionStopBtn').addEventListener('click',()=>{
+ if(decisionPollTimer)clearInterval(decisionPollTimer);
+ decisionPollTimer=null;decisionReadToken='';
+ document.getElementById('decisionToken').value='';
+ show('decisionStatus','AI decision link stopped; read-only token cleared.');
 });
 document.getElementById('copyBtn').addEventListener('click',async()=>{
  try{await navigator.clipboard.writeText(peerIdEl.textContent);statusEl.textContent='Peer ID copied. Open the Quest page.';}
