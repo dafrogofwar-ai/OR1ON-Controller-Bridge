@@ -96,6 +96,42 @@ const vrButton=XRButton.createButton(renderer,{optionalFeatures:['local-floor','
 document.getElementById('vrButton').appendChild(vrButton);
 
 const previousControllerPositions=new Map();
+const lastPushCandidateAt=new Map();
+const SWING_MIN_SPEED=0.9;
+const DOWNWARD_SPEED_MIN=0.55;
+const LOW_HAND_HEIGHT=1.25;
+const PUSH_COOLDOWN_MS=250;
+
+function estimateHandPush(hand,gripPose,velocity,speed,now){
+  if(!gripPose||!velocity||speed===null)return {
+    detected:false,strength:0,direction:null,reason:'Waiting for stable 3D movement data'
+  };
+
+  const lowEnough=gripPose.position.y<LOW_HAND_HEIGHT;
+  const movingDown=velocity.y < -DOWNWARD_SPEED_MIN;
+  const movingFast=speed>SWING_MIN_SPEED;
+  const last=lastPushCandidateAt.get(hand)||0;
+  const cooldownReady=now-last>PUSH_COOLDOWN_MS;
+  const detected=lowEnough&&movingDown&&movingFast&&cooldownReady;
+
+  if(detected)lastPushCandidateAt.set(hand,now);
+
+  // This is a directional estimate opposite the hand's horizontal motion.
+  // Actual Gorilla-style push direction depends on surface contact/normal,
+  // which this browser-only reader cannot currently sense.
+  const horizontalMagnitude=Math.hypot(velocity.x,velocity.z);
+  const direction=horizontalMagnitude>0.05?{
+    x:Number((-velocity.x/horizontalMagnitude).toFixed(3)),
+    z:Number((-velocity.z/horizontalMagnitude).toFixed(3))
+  }:null;
+
+  return {
+    detected,
+    strength:Number(Math.min(speed/3,1).toFixed(3)),
+    direction,
+    reason:detected?'Downward swing candidate':!lowEnough?'Hand is not low enough':!movingDown?'No downward stroke':!movingFast?'Movement below swing threshold':'Swing cooldown'
+  };
+}
 
 function readInputs(frame){
   const session=renderer.xr.getSession();
@@ -104,6 +140,7 @@ function readInputs(frame){
 
   const packet=[];
   const now=performance.now();
+  const swingCandidates=[];
 
   for(const source of session.inputSources){
     if(!source.gamepad)continue;
@@ -142,6 +179,15 @@ function readInputs(frame){
       }
     }
 
+    const swing=estimateHandPush(hand,gripPose,velocity,speed,now);
+    if(swing.detected){
+      swingCandidates.push({
+        hand,
+        strength:swing.strength,
+        direction:swing.direction
+      });
+    }
+
     packet.push({
       hand,
       axes:Array.from(gp.axes||[]).map(v=>Number(v.toFixed(3))),
@@ -151,17 +197,36 @@ function readInputs(frame){
       })),
       gripPose,
       velocity,
-      speed
+      speed,
+      swing
     });
   }
 
+  // Combine simultaneous left/right push candidates into a single estimate.
+  let movementEstimate={active:false,strength:0,direction:null,sourceHands:[]};
+  if(swingCandidates.length){
+    const dx=swingCandidates.reduce((sum,item)=>sum+(item.direction?item.direction.x:0),0);
+    const dz=swingCandidates.reduce((sum,item)=>sum+(item.direction?item.direction.z:0),0);
+    const magnitude=Math.hypot(dx,dz);
+    movementEstimate={
+      active:true,
+      strength:Number((swingCandidates.reduce((sum,item)=>sum+item.strength,0)/swingCandidates.length).toFixed(3)),
+      direction:magnitude>0.01?{x:Number((dx/magnitude).toFixed(3)),z:Number((dz/magnitude).toFixed(3))}:null,
+      sourceHands:swingCandidates.map(item=>item.hand)
+    };
+  }
+
   latestInputs=packet;
-  inputsEl.textContent=packet.length?JSON.stringify(packet,null,2):'VR active; no gamepad input sources reported yet.';
+  inputsEl.textContent=packet.length?JSON.stringify({
+    movementEstimate,
+    controllers:packet
+  },null,2):'VR active; no gamepad input sources reported yet.';
   if(dataConn&&dataConn.open&&now-lastSend>50){
     dataConn.send({
       type:'controller-state',
       timestamp:Date.now(),
       poseReferenceSpace:'active WebXR reference space (typically local-floor)',
+      movementEstimate,
       controllers:packet
     });
     lastSend=now;
